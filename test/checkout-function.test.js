@@ -85,6 +85,20 @@ test("scheduled order: SCHEDULED with pickup_at and prep for that time", async (
   assert.equal(sent.payment_note, "Pickup for: Alex");
 });
 
+test("per-item notes go on the line item (trimmed); blank notes are left off", async (t) => {
+  const calls = setup(t);
+  const res = await post({ ...good, items: [
+    { id: "V_CAL_8", modifiers: ["M_BROWN", "M_EEL"], qty: 1, note: "  no cucumber " },
+    { id: "V_EDA", modifiers: [], qty: 1, note: "   " },
+  ] });
+  assert.equal(res.status, 200);
+  const sent = JSON.parse(calls.find((c) => c.url.endsWith("/payment-links")).init.body);
+  assert.deepEqual(sent.order.line_items, [
+    { catalog_object_id: "V_CAL_8", quantity: "1", modifiers: [{ catalog_object_id: "M_BROWN" }, { catalog_object_id: "M_EEL" }], note: "no cucumber" },
+    { catalog_object_id: "V_EDA", quantity: "1" },
+  ]);
+});
+
 test("400 on bad input", async (t) => {
   setup(t);
   const cases = [
@@ -97,6 +111,8 @@ test("400 on bad input", async (t) => {
     [{ items: [{ id: 5, qty: 1 }], name: "A" }],
     [{ items: [{ id: "V_EDA", modifiers: "M", qty: 1 }], name: "A" }],
     [{ ...good, pickupAt: 123 }],
+    [{ items: [{ id: "V_EDA", modifiers: [], qty: 1, note: 5 }], name: "A" }],
+    [{ items: [{ id: "V_EDA", modifiers: [], qty: 1, note: "x".repeat(201) }], name: "A" }],
   ];
   for (const [body, raw] of cases) assert.equal((await post(body, raw)).status, 400, JSON.stringify(body) ?? raw);
 });

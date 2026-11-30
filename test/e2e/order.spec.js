@@ -125,6 +125,99 @@ test("scheduled pickup sends the chosen slot", async ({ page }) => {
   expect(sent.pickupAt).toBe(second);
 });
 
+test("pickup time can be scheduled before anything is in the bag", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/");
+  const pill = page.locator("#bagPickup");
+  await expect(pill).toContainText(/Pickup · ASAP, about \d+ min/);
+  await pill.click(); // the bag is still empty
+  const sheet = page.locator("#timeSheet");
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole("button", { name: "Schedule" }).click();
+  const slot = sheet.getByRole("combobox", { name: "Pickup time" });
+  const opt = slot.locator("option").nth(2);
+  const [value, label] = [await opt.getAttribute("value"), await opt.textContent()];
+  await slot.selectOption(value);
+  await sheet.getByRole("button", { name: "Done" }).click();
+  await expect(sheet).toBeHidden();
+  await expect(pill).toContainText(`Pickup · ${label}`);
+  await expect(page.locator("#rStatus")).toContainText(`Pickup ${label}`);
+
+  // The cart keeps the choice and sends it.
+  await card(page, "Mochi").getByRole("button", { name: "Add Mochi" }).click();
+  await page.locator("#bagGo").click();
+  await expect(page.locator("#cartSheet #slot")).toHaveValue(value);
+  let sent;
+  await page.route("**/api/checkout", async (r) => { sent = r.request().postDataJSON(); await r.fulfill({ json: { url: "/square-mock.html" } }); });
+  await page.route("**/square-mock.html", (r) => r.fulfill({ contentType: "text/html", body: "ok" }));
+  await page.getByLabel("Name for pickup").fill("Sam");
+  await page.getByRole("button", { name: "Checkout with Square" }).click();
+  await page.waitForURL("**/square-mock.html");
+  expect(sent.pickupAt).toBe(value);
+});
+
+test("band link opens pickup times on phones", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 760 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Change pickup time" }).first().click();
+  await expect(page.locator("#timeSheet")).toBeVisible();
+  await expect(page.locator("#timeSheet #tAsap")).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#timeSheet")).toBeHidden();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+});
+
+test("special instructions on any item; the pencil edits options or just the note", async ({ page }) => {
+  await page.goto("/");
+  // An item with options: note typed in the sheet.
+  await card(page, "California Roll").getByRole("button", { name: /Choose options/ }).click();
+  const sheet = page.locator("#itemSheet");
+  await sheet.getByText("Brown rice").click();
+  await sheet.getByLabel("Special instructions").fill("  no   cucumber ");
+  await sheet.locator("#sheetAdd").click();
+  // A one-tap item: no sheet, so no note yet.
+  await card(page, "Edamame").getByRole("button", { name: "Add Edamame" }).click();
+
+  await page.locator("#viewCart").click();
+  const cart = page.locator("#cartSheet");
+  await expect(cart.locator(".line").first()).toContainText("“no cucumber”");
+
+  // Pencil on the roll: its options and note come back, and can change.
+  await cart.getByRole("button", { name: "Edit California Roll" }).click();
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByRole("radio", { name: /Brown rice/ })).toBeChecked();
+  await expect(sheet.getByLabel("Special instructions")).toHaveValue("no cucumber");
+  await sheet.getByRole("radio", { name: /White rice/ }).check();
+  await sheet.getByLabel("Special instructions").fill("extra ginger");
+  await expect(sheet.locator("#sheetAdd")).toHaveText(/^Update item · /);
+  await sheet.locator("#sheetAdd").click();
+  // Back in the cart, same place, one line.
+  await expect(cart).toBeVisible();
+  await expect(cart.locator(".line")).toHaveCount(2);
+  await expect(cart.locator(".line").first()).toContainText("White rice");
+  await expect(cart.locator(".line").first()).toContainText("“extra ginger”");
+
+  // Pencil on the one-tap item: just the note.
+  await cart.getByRole("button", { name: "Edit Edamame" }).click();
+  await expect(sheet.locator("fieldset")).toHaveCount(0);
+  await sheet.getByLabel("Special instructions").fill("lightly salted");
+  await sheet.locator("#sheetAdd").click();
+  await expect(cart.locator(".line").nth(1)).toContainText("“lightly salted”");
+  await cart.locator("[data-close]").click();
+  await expect(card(page, "Edamame").locator(".step span")).toHaveText("1"); // card still counts it
+
+  // Notes survive a reload and go to the server per line.
+  await page.reload();
+  await page.locator("#viewCart").click();
+  let sent;
+  await page.route("**/api/checkout", async (r) => { sent = r.request().postDataJSON(); await r.fulfill({ json: { url: "/square-mock.html" } }); });
+  await page.route("**/square-mock.html", (r) => r.fulfill({ contentType: "text/html", body: "ok" }));
+  await page.getByLabel("Name for pickup").fill("Alex");
+  await page.getByRole("button", { name: "Checkout with Square" }).click();
+  await page.waitForURL("**/square-mock.html");
+  expect(sent.items.map((l) => l.note)).toEqual(["extra ginger", "lightly salted"]);
+});
+
 test("409: refreshes the menu, drops the stale line and explains", async ({ page }) => {
   await page.goto("/");
   await card(page, "Mochi").getByRole("button", { name: "Add Mochi" }).click();

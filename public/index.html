@@ -167,6 +167,19 @@ nav.cats .lbl { display: none; }
 .bline .step button { width: 30px; height: 30px; }
 .bsum { display: flex; justify-content: space-between; font-weight: 600; font-size: 14px; margin-top: 14px; }
 .pill { margin-top: 22px; padding: 12px 14px; border-radius: 4px; background: var(--sage); font-size: 13px; font-weight: 500; }
+button.pill { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 10px; border: 0; text-align: left; }
+button.pill:hover:not(:disabled) { background: var(--sage-line); }
+button.pill:disabled { cursor: default; }
+button.pill u, .status .chg { text-decoration: none; color: var(--red); font-size: 12px; font-weight: 600; white-space: nowrap; }
+button.pill u::after { content: "  ✎"; white-space: pre; }
+.status .chg { grid-column: 1 / -1; justify-self: start; min-height: 32px; margin-top: 2px; padding: 0; border: 0; background: none; font-size: 13px; }
+/* Per-line edit (pencil) button and the typed note under a cart line */
+.acts { display: flex; align-items: center; gap: 6px; }
+.edit { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 1px solid var(--line); border-radius: 5px; background: var(--white); color: var(--muted); }
+.edit:hover { color: var(--red); border-color: #c9c6bb; }
+.edit svg { width: 14px; height: 14px; }
+.sheet .edit { width: 44px; height: 44px; }
+.lnote { margin-top: 2px; font-size: 12px; font-style: italic; color: var(--ink); overflow-wrap: anywhere; }
 .bag .btn { width: 100%; margin-top: 14px; min-height: 40px; font-size: 13px; }
 .direct { background: var(--sand); border-radius: 8px; padding: 18px 20px 26px; }
 .direct .eyebrow { font-size: 10px; color: var(--red); }
@@ -359,7 +372,7 @@ legend small.req { color: var(--red); background: var(--blush); padding: 3px 8px
 
 <div class="wrap">
   <div class="band" id="band">
-    <div class="status closed" id="rStatus" hidden><i aria-hidden="true"></i><b></b><span></span></div>
+    <div class="status closed" id="rStatus" hidden><i aria-hidden="true"></i><b></b><span></span><button type="button" class="chg" id="bandTime" data-time hidden>Change pickup time</button></div>
     <div class="divider" aria-hidden="true"></div>
     <details class="hours" id="rHours" hidden></details>
     <a class="btn dark" id="bandCta" href="#order" hidden></a>
@@ -380,7 +393,7 @@ legend small.req { color: var(--red); background: var(--blush); padding: 3px 8px
       <div class="bag" id="bag">
         <div class="bagh"><h2>Your bag</h2><span id="bagCount">0 items</span></div>
         <div id="bagBody"></div>
-        <div class="pill" id="bagPickup" hidden></div>
+        <button type="button" class="pill" id="bagPickup" data-time hidden><span></span><u>Change</u></button>
         <button class="btn red" id="bagGo" disabled>Add items to continue</button>
       </div>
       <div class="direct">
@@ -443,14 +456,14 @@ legend small.req { color: var(--red); background: var(--blush); padding: 3px 8px
   <div class="scroll">
     <div id="lines"></div>
     <p class="none" id="cartEmpty" hidden>Your bag is empty. Add your favorites from the menu.</p>
-    <div class="field" id="timeField">Pickup time
+    <div id="timeHome"><div class="field" id="timeField">Pickup time
       <div class="seg" role="group" aria-label="Pickup time">
         <button type="button" id="tAsap" aria-pressed="true">ASAP</button>
         <button type="button" id="tLater" aria-pressed="false">Schedule</button>
       </div>
       <select id="slot" hidden aria-label="Pickup time"></select>
       <p class="pnote" id="lunchNote" hidden></p>
-    </div>
+    </div></div>
     <label class="field">Name for pickup <input id="pname" autocomplete="name" maxlength="60" placeholder="Required" required></label>
     <label class="field">Allergies or requests <textarea id="pnote" rows="2" maxlength="500" placeholder="Optional"></textarea></label>
     <div class="sum"><span>Subtotal</span><span id="subtotal"></span></div>
@@ -459,6 +472,15 @@ legend small.req { color: var(--red); background: var(--blush); padding: 3px 8px
     <div id="msg" role="alert"></div>
   </div>
   <div class="foot2"><button class="primary" id="checkout">Checkout with Square</button></div>
+</div>
+
+<!-- Pickup time on its own, so it can be set before anything is in the bag.
+     The #timeField controls move here while it's open, and back to the cart after. -->
+<div class="sheet" id="timeSheet" role="dialog" aria-modal="true" aria-labelledby="timeTitle">
+  <div class="grab"></div>
+  <div class="head"><h2 id="timeTitle">When to pick up</h2><button class="x" data-close aria-label="Close">✕</button></div>
+  <div class="scroll" id="timeBody"><p class="desc">Pick up as soon as it’s ready, or schedule your order for later today or another day.</p></div>
+  <div class="foot2"><button class="primary" id="timeDone">Done</button></div>
 </div>
 
 <div class="confirm" id="confirm" role="dialog" aria-modal="true" aria-labelledby="cTitle" hidden>
@@ -492,10 +514,15 @@ const sidebar = matchMedia("(min-width: 1200px)");
 let data = null;            // /api/menu response
 let byItem = new Map();     // item id -> item
 let byVar = new Map();      // variation id -> item
-let cart = new Map();       // key -> { id: variationId, modifiers: [ids], qty }
+let cart = new Map();       // key -> { id: variationId, modifiers: [ids], qty, note? }
 let pickupMode = "asap";
+let pickupTouched = false;  // the customer picked a time themselves
 let query = "";             // menu search
-const keyOf = (varId, mods) => varId + "|" + [...mods].sort().join(",");
+const NOTE_MAX = 200;       // per-item special instructions (server checks the same)
+// One line, no runs of spaces: it prints on the kitchen ticket.
+const cleanNote = (s) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, NOTE_MAX);
+// The same dish with a different note is a separate line.
+const keyOf = (varId, mods, note = "") => varId + "|" + [...mods].sort().join(",") + (note ? "|" + note : "");
 
 function saveCart() {
   try { localStorage.setItem(CART_KEY, JSON.stringify([...cart.values()])); } catch {}
@@ -504,7 +531,10 @@ function loadCart() {
   try {
     const lines = JSON.parse(localStorage.getItem(CART_KEY) || "[]");
     if (Array.isArray(lines)) for (const l of lines) {
-      if (l && typeof l.id === "string" && Array.isArray(l.modifiers)) cart.set(keyOf(l.id, l.modifiers), { id: l.id, modifiers: l.modifiers, qty: l.qty });
+      if (l && typeof l.id === "string" && Array.isArray(l.modifiers)) {
+        const note = cleanNote(typeof l.note === "string" ? l.note : "");
+        cart.set(keyOf(l.id, l.modifiers, note), { id: l.id, modifiers: l.modifiers, qty: l.qty, ...(note && { note }) });
+      }
     }
   } catch {}
 }
@@ -602,7 +632,9 @@ document.addEventListener("click", (e) => { if ($("#rHours").open && !e.target.c
 
 // ---- menu
 const isSimple = (it) => it.variations.length === 1 && !it.modifierLists.length;
-const qtyOfSimple = (it) => cart.get(keyOf(it.variations[0].id, []))?.qty ?? 0;
+// A simple item can have several lines once notes are typed on them; the card counts them all.
+const simpleKeys = (it) => [...cart].filter(([, l]) => l.id === it.variations[0].id).map(([k]) => k);
+const qtyOfSimple = (it) => simpleKeys(it).reduce((s, k) => s + cart.get(k).qty, 0);
 const matches = (it) => !query || `${it.name} ${it.desc ?? ""}`.toLowerCase().includes(query);
 
 // Lunch sections sit in one collapsible Lunch group (its hours in the header)
@@ -746,10 +778,16 @@ $("#nav").addEventListener("click", (e) => {
 
 // ---- item sheet
 let cur = null;
-function openItem(it) {
-  const v0 = it.variations.find((v) => !v.soldOut);
+// editKey: a cart line to edit (pencil button); its size, options, quantity and
+// note are filled in, and saving replaces that line. back: reopen the cart after.
+function openItem(it, editKey = null, back = null) {
+  const line = editKey ? cart.get(editKey) : null;
+  const v0 = (line && it.variations.find((v) => v.id === line.id && !v.soldOut)) || it.variations.find((v) => !v.soldOut);
   if (!v0) return;
-  cur = { it, varId: v0.id, mods: new Set(modsOf(it).filter((m) => m.default).map((m) => m.id)), qty: 1 };
+  cur = {
+    it, varId: v0.id, editKey: line ? editKey : null, qty: line?.qty ?? 1,
+    mods: new Set(line ? line.modifiers : modsOf(it).filter((m) => m.default).map((m) => m.id)),
+  };
   $("#sheetTitle").textContent = it.name;
   const img = safeUrl(it.image);
   const vars = it.variations.length > 1 ? `<fieldset><legend>Size <small class="req">Required</small></legend>${it.variations.map((v) => `
@@ -764,10 +802,12 @@ function openItem(it) {
       <label class="opt"><input type="${type}" name="l${i}" value="${esc(m.id)}" ${cur.mods.has(m.id) ? "checked" : ""}>
       <span>${esc(m.name)}</span><em>${m.price ? "+" + money(m.price) : ""}</em></label>`).join("")}</fieldset>`;
   }).join("");
-  $("#sheetBody").innerHTML = (img ? `<img class="hero" src="${esc(img)}" alt="">` : "") + (it.desc ? `<p class="desc">${esc(it.desc)}</p>` : "") + vars + lists;
+  const note = `<label class="field">Special instructions
+      <textarea id="itemNote" rows="2" maxlength="${NOTE_MAX}" placeholder="Optional · e.g. no scallions, sauce on the side">${esc(line?.note ?? "")}</textarea></label>`;
+  $("#sheetBody").innerHTML = (img ? `<img class="hero" src="${esc(img)}" alt="">` : "") + (it.desc ? `<p class="desc">${esc(it.desc)}</p>` : "") + vars + lists + note;
   $("#sheetBody").scrollTop = 0;
   updateSheet();
-  openSheet("#itemSheet");
+  openSheet("#itemSheet", back);
 }
 function updateSheet() {
   cur.it.modifierLists.forEach((l, i) => {
@@ -784,10 +824,11 @@ function updateSheet() {
   const mods = [...cur.mods];
   const err = validateLine(cur.it, cur.varId, mods, cur.qty);
   $("#sheetAdd").disabled = !!err;
-  $("#sheetAdd").textContent = err ? "Make required choices" : `Add to bag · ${money(linePrice({ id: cur.varId, modifiers: mods, qty: cur.qty }))}`;
+  $("#sheetAdd").textContent = err ? "Make required choices" : `${cur.editKey ? "Update item" : "Add to bag"} · ${money(linePrice({ id: cur.varId, modifiers: mods, qty: cur.qty }))}`;
 }
 $("#sheetBody").addEventListener("change", (e) => {
   const t = e.target;
+  if (t.id === "itemNote") return;
   if (t.name === "var") cur.varId = t.value;
   else if (t.type === "radio") {
     const l = cur.it.modifierLists[Number(t.name.slice(1))];
@@ -811,17 +852,29 @@ $("#sheetBody").addEventListener("pointerdown", (e) => {
 });
 $("#qMinus").onclick = () => { cur.qty = Math.max(1, cur.qty - 1); updateSheet(); };
 $("#qPlus").onclick = () => { cur.qty = Math.min(20, cur.qty + 1); updateSheet(); };
-$("#sheetAdd").onclick = () => { addLine(cur.varId, [...cur.mods], cur.qty); closeSheets(); };
+$("#sheetAdd").onclick = () => { putLine(cur.varId, [...cur.mods], cur.qty, $("#itemNote").value, cur.editKey); closeSheets(); };
 
 // ---- cart
-function addLine(varId, mods, qty) {
-  const k = keyOf(varId, mods);
-  const l = cart.get(k) ?? { id: varId, modifiers: [...mods].sort(), qty: 0 };
-  l.qty = Math.min(20, l.qty + qty);
-  cart.set(k, l);
+// Adds qty to the matching line. With replaceKey (editing a line), the edited
+// line takes that line's place in the bag with exactly qty, or merges into
+// another line that now matches it.
+function putLine(varId, mods, qty, rawNote = "", replaceKey = null) {
+  const note = cleanNote(rawNote);
+  const k = keyOf(varId, mods, note);
+  const line = { id: varId, modifiers: [...mods].sort(), qty, ...(note && { note }) };
+  const editing = !!replaceKey && cart.has(replaceKey);
+  if (editing && replaceKey === k) cart.get(k).qty = qty;
+  else if (editing && !cart.has(k)) cart = new Map([...cart].map(([kk, l]) => (kk === replaceKey ? [k, line] : [kk, l])));
+  else {
+    if (editing) cart.delete(replaceKey);
+    const l = cart.get(k) ?? { ...line, qty: 0 };
+    l.qty = Math.min(20, l.qty + qty);
+    cart.set(k, l);
+  }
   saveCart();
   render();
 }
+const addLine = (varId, mods, qty) => putLine(varId, mods, qty);
 function bump(k, d) {
   const l = cart.get(k);
   if (!l) return;
@@ -837,10 +890,12 @@ function lineHtml(k, l, cls) {
   const v = it.variations.find((x) => x.id === l.id);
   const mods = modsOf(it).filter((m) => l.modifiers.includes(m.id)).map((m) => m.name);
   const sub = [it.variations.length > 1 ? v.label : "", ...mods].filter(Boolean).join(", ");
-  return `<div class="${cls}"><div class="info"><strong>${esc(it.name)}</strong>${sub ? `<div class="mods">${esc(sub)}</div>` : ""}</div>
+  return `<div class="${cls}"><div class="info"><strong>${esc(it.name)}</strong>${sub ? `<div class="mods">${esc(sub)}</div>` : ""}${l.note ? `<div class="lnote">“${esc(l.note)}”</div>` : ""}</div>
     <div class="right"><span class="price">${money(linePrice(l))}</span>
-    <div class="step"><button data-bump="${esc(k)}" data-d="-1" aria-label="Remove one ${esc(it.name)}">−</button><span>${l.qty}</span><button data-bump="${esc(k)}" data-d="1" aria-label="Add one more ${esc(it.name)}" ${l.qty >= 20 ? "disabled" : ""}>+</button></div></div></div>`;
+    <div class="acts"><button class="edit" data-edit="${esc(k)}" aria-label="Edit ${esc(it.name)}" title="Edit">${PENCIL}</button>
+    <div class="step"><button data-bump="${esc(k)}" data-d="-1" aria-label="Remove one ${esc(it.name)}">−</button><span>${l.qty}</span><button data-bump="${esc(k)}" data-d="1" aria-label="Add one more ${esc(it.name)}" ${l.qty >= 20 ? "disabled" : ""}>+</button></div></div></div></div>`;
 }
+const PENCIL = `<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M11 2.5l2.5 2.5L5.5 13H3v-2.5z"/><path d="M9.5 4l2.5 2.5"/></svg>`;
 function renderCart() {
   const lines = [...cart.entries()];
   const n = lines.reduce((s, [, l]) => s + l.qty, 0);
@@ -893,21 +948,38 @@ function renderPickup() {
   note.hidden = !lunch;
   note.textContent = lunch ? `Your order has lunch-only items, so pickup is ${p.lunchLabel ?? "at lunch"}.` : "";
   $("#checkout").disabled = none || !cart.size;
-  // Bag panel summary of the pickup time.
+  // The chosen time, on the bag panel and the band; both open the time sheet.
+  const when = none ? "" : pickupMode === "asap" ? `ASAP, about ${p.asap.minutes} min`
+    : (slots.find((s) => s.at === sel.value) ?? slots[0]).label;
   const pill = $("#bagPickup");
   pill.hidden = false;
-  pill.textContent = none ? "Online ordering is closed right now"
-    : pickupMode === "asap" ? `Pickup · ASAP, about ${p.asap.minutes} min`
-    : `Pickup · ${(slots.find((s) => s.at === sel.value) ?? slots[0]).label}`;
+  pill.disabled = none;
+  pill.querySelector("span").textContent = none ? "Online ordering is closed right now" : `Pickup · ${when}`;
+  pill.querySelector("u").hidden = none;
+  pill.setAttribute("aria-label", none ? "Online ordering is closed right now" : `Pickup ${when}. Change pickup time`);
+  $("#bandTime").hidden = none;
+  if (pickupTouched && !none) $("#rStatus span").textContent = pickupMode === "asap" ? `Pickup in about ${p.asap.minutes} min` : `Pickup ${when}`;
   if (!none && pickupMsg) { showMsg(""); pickupMsg = false; } // clear our own message only
   if (none) pickupMsg = true;
   if (none) showMsg(lunch
     ? `No lunch pickup times are open in the next few days. Remove the lunch items, or call us${data.restaurant.phone ? " at " + fmtPhone(data.restaurant.phone) : ""}.`
     : `Online ordering is closed right now.${data.restaurant.phone ? " Please call us at " + fmtPhone(data.restaurant.phone) + "." : ""}`);
 }
-$("#tAsap").onclick = () => { pickupMode = "asap"; renderPickup(); };
-$("#tLater").onclick = () => { pickupMode = "later"; renderPickup(); };
-$("#slot").onchange = () => renderPickup();
+$("#tAsap").onclick = () => { pickupMode = "asap"; pickupTouched = true; renderPickup(); };
+$("#tLater").onclick = () => { pickupMode = "later"; pickupTouched = true; renderPickup(); };
+$("#slot").onchange = () => { pickupTouched = true; renderPickup(); };
+// The time sheet borrows the cart's pickup controls while it's open.
+function openTime() {
+  if (!data?.pickup) return;
+  $("#timeBody").append($("#timeField"));
+  renderPickup();
+  openSheet("#timeSheet");
+}
+$("#timeDone").onclick = () => closeSheets();
+// "Schedule pickup" (closed now, later slots open) goes straight to the times.
+$("#bandCta").addEventListener("click", (e) => {
+  if (data?.pickup && !data.pickup.asap.available && data.pickup.slots.length) { e.preventDefault(); openTime(); }
+});
 
 // ---- checkout
 const showMsg = (text, ok) => { $("#msg").innerHTML = text ? `<div class="banner ${ok ? "ok" : ""}">${esc(text)}</div>` : ""; };
@@ -924,7 +996,7 @@ $("#checkout").onclick = async () => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        items: [...cart.values()].map((l) => ({ id: l.id, modifiers: l.modifiers, qty: l.qty })),
+        items: [...cart.values()].map((l) => ({ id: l.id, modifiers: l.modifiers, qty: l.qty, ...(l.note && { note: l.note }) })),
         name, note: $("#pnote").value.trim(),
         pickupAt: pickupMode === "later" ? $("#slot").value : null,
       }),
@@ -954,22 +1026,34 @@ $("#checkout").onclick = async () => {
 };
 
 // ---- sheets
-let lastFocus = null;
-function openSheet(sel) {
-  closeSheets(false);
-  lastFocus = document.activeElement;
+// back: a function that reopens the sheet this one was opened from (editing a
+// line from the cart returns to the cart). Focus returns to whatever opened the
+// first sheet.
+let lastFocus = null, backTo = null;
+function openSheet(sel, back = null) {
+  const wasOpen = !!document.querySelector(".sheet.open");
+  document.querySelectorAll(".sheet.open").forEach((s) => s.classList.remove("open"));
+  if (!wasOpen) lastFocus = document.activeElement;
+  backTo = wasOpen ? back : null;
   $(sel).classList.add("open");
   $("#scrim").classList.add("open");
   document.body.classList.add("locked");
   $(sel).querySelector(".x").focus({ preventScroll: true });
 }
 function closeSheets(restore = true) {
+  const back = restore ? backTo : null;
+  backTo = null;
+  if (back) return back();
   document.querySelectorAll(".sheet.open").forEach((s) => s.classList.remove("open"));
   $("#scrim").classList.remove("open");
   document.body.classList.remove("locked");
   if (restore && lastFocus?.isConnected) lastFocus.focus({ preventScroll: true });
 }
-function openCart() { if (data) renderPickup(); openSheet("#cartSheet"); }
+function openCart() {
+  $("#timeHome").append($("#timeField"));
+  if (data) renderPickup();
+  openSheet("#cartSheet");
+}
 function closeConfirm() { $("#confirm").hidden = true; document.body.classList.remove("locked"); $("#search").focus({ preventScroll: true }); }
 document.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); closeSheets(false); $("#search").focus(); $("#search").select(); return; }
@@ -984,12 +1068,22 @@ document.addEventListener("keydown", (e) => {
   }
 });
 document.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-inc],[data-dec],[data-open],[data-bump],[data-close],#scrim");
+  const t = e.target.closest("[data-inc],[data-dec],[data-open],[data-bump],[data-edit],[data-time],[data-close],#scrim");
   if (!t) return;
   if (t.dataset.inc) { const it = byItem.get(t.dataset.inc); addLine(it.variations[0].id, [], 1); focusStep(t.dataset.inc); }
-  else if (t.dataset.dec) { const it = byItem.get(t.dataset.dec); bump(keyOf(it.variations[0].id, []), -1); focusStep(t.dataset.dec); }
+  else if (t.dataset.dec) {
+    // Take one off the plain line first, else the newest line with a note.
+    const it = byItem.get(t.dataset.dec), plain = keyOf(it.variations[0].id, []), ks = simpleKeys(it);
+    bump(ks.includes(plain) ? plain : ks.at(-1), -1);
+    focusStep(t.dataset.dec);
+  }
   else if (t.dataset.open) openItem(byItem.get(t.dataset.open));
   else if (t.dataset.bump) bump(t.dataset.bump, Number(t.dataset.d));
+  else if (t.dataset.edit) {
+    const l = cart.get(t.dataset.edit);
+    if (l) openItem(byVar.get(l.id), t.dataset.edit, t.closest("#cartSheet") ? openCart : null);
+  }
+  else if ("time" in t.dataset) openTime();
   else closeSheets();
 });
 // After a re-render, keep keyboard focus on the same item's stepper.

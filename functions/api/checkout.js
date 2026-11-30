@@ -2,6 +2,7 @@ import { getMenu, sq, validateLine } from "../../lib/square.js";
 import { pickupOptions, pickupSettings, prepAt, toDuration } from "../../lib/pickup.js";
 
 const MAX_LINES = 50;
+const MAX_LINE_NOTE = 200; // per-item special instructions; Square allows up to 2000
 const json = (body, status = 200) => Response.json(body, { status });
 
 // Shape checks only (400). Menu-dependent checks happen later (409).
@@ -12,14 +13,16 @@ export function parseCheckout(body) {
   if (items.length > MAX_LINES) return { error: `Orders are limited to ${MAX_LINES} lines. Please call us for large orders.` };
   for (const l of items) {
     if (!l || typeof l.id !== "string" || (l.modifiers != null && !Array.isArray(l.modifiers)) ||
-        (l.modifiers ?? []).some((m) => typeof m !== "string")) return { error: "Invalid request." };
+        (l.modifiers ?? []).some((m) => typeof m !== "string") ||
+        (l.note != null && typeof l.note !== "string")) return { error: "Invalid request." };
+    if ((l.note ?? "").trim().length > MAX_LINE_NOTE) return { error: `Special instructions must be ${MAX_LINE_NOTE} characters or fewer per item.` };
   }
   if (typeof name !== "string" || !name.trim()) return { error: "Please add a name for pickup." };
   if (name.trim().length > 60) return { error: "Name must be 60 characters or fewer." };
   if (typeof note !== "string" || note.trim().length > 500) return { error: "Notes must be 500 characters or fewer." };
   if (pickupAt !== null && typeof pickupAt !== "string") return { error: "Invalid pickup time." };
   return {
-    lines: items.map((l) => ({ id: l.id, modifiers: l.modifiers ?? [], qty: l.qty })),
+    lines: items.map((l) => ({ id: l.id, modifiers: l.modifiers ?? [], qty: l.qty, note: (l.note ?? "").trim() })),
     name: name.trim(),
     note: note.trim(),
     pickupAt,
@@ -46,6 +49,8 @@ export function paymentLinkBody({ env, lines, name, note, pickup, idempotencyKey
         catalog_object_id: l.id,
         quantity: String(l.qty),
         ...(l.modifiers.length && { modifiers: l.modifiers.map((id) => ({ catalog_object_id: id })) }),
+        // Typed per-item request ("no scallions"); prints on the kitchen ticket.
+        ...(l.note && { note: l.note }),
       })),
       pricing_options: { auto_apply_taxes: true },
       fulfillments: [{ type: "PICKUP", pickup_details }],

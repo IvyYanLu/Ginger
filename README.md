@@ -75,6 +75,11 @@ These are implemented in `lib/pickup.js`, and every rule has a test in `test/pic
 - **Prep time** comes from the time the order is placed, for ASAP orders. A scheduled order gets the prep time of its pickup time, sent as `prep_time_duration`.
 - **Lunch-only items** are shown in a collapsible **Lunch** group (with the lunch hours in its header); the rest of the menu follows, always shown. The Lunch group starts open during lunch hours and collapsed otherwise. With a lunch item in the cart, only pickup times inside `LUNCH_HOURS` are offered (ASAP only if it lands in lunch), and the server returns 409 for any other time.
 - **Re-checked at checkout:** the server rebuilds the slot list, and a time that's no longer offered returns 409.
+- **Choosing a time before ordering:** the pickup summary in the bag panel and the "Change pickup time" link in the status band open a pickup-time sheet, even with an empty bag. The cart's pickup controls move into that sheet while it's open, so the choice carries straight into checkout.
+
+### Special instructions per item
+
+Every item can carry a typed note (up to 200 characters, e.g. "no scallions"), typed in the item sheet. It's sent as the Square line item's `note`, so it prints on the kitchen ticket, and the server returns 400 if it's too long. The same dish with a different note is a separate cart line. Each cart line has a pencil button: for an item with sizes or options it reopens the sheet with the current choices, quantity and note; for a one-tap item it opens the sheet with just the note. Saving replaces the line in place.
 
 ## Local development
 
