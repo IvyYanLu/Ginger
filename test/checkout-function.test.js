@@ -5,7 +5,7 @@ import { objects, location, env } from "./fixtures/catalog.js";
 
 const FULL_ENV = { ...env, BUSY_PREP_TIME: "FRI-SAT 17:00-19:00 PT30M", PICKUP_CUTOFF: "MON-THU:10,FRI-SAT:15,SUN:10" };
 const FRI_530PM = Date.parse("2026-11-27T22:30:00Z");
-const SAT_940PM = Date.parse("2026-11-29T02:40:00Z");
+const SAT_945PM = Date.parse("2026-11-29T02:45:00Z");
 
 beforeEach(() => resetMenuCache());
 
@@ -74,13 +74,13 @@ test("ASAP order: exact CreatePaymentLink request", async (t) => {
   assert.ok(!JSON.stringify(sent).includes("buyer_email"));
 });
 
-test("scheduled order: SCHEDULED with pickup_at and prep for that time", async (t) => {
+test("scheduled order: SCHEDULED with pickup_at; prep makes the ticket print at 10:30am", async (t) => {
   const calls = setup(t);
   const res = await post({ ...good, note: "", pickupAt: "2026-11-28T16:00:00.000Z" }); // Sat 11:00am (opening)
   assert.equal(res.status, 200);
   const sent = JSON.parse(calls.find((c) => c.url.endsWith("/payment-links")).init.body);
   assert.deepEqual(sent.order.fulfillments[0].pickup_details, {
-    recipient: { display_name: "Alex" }, schedule_type: "SCHEDULED", pickup_at: "2026-11-28T16:00:00.000Z", prep_time_duration: "PT20M",
+    recipient: { display_name: "Alex" }, schedule_type: "SCHEDULED", pickup_at: "2026-11-28T16:00:00.000Z", prep_time_duration: "PT30M",
   });
   assert.equal(sent.payment_note, "Pickup for: Alex");
 });
@@ -137,8 +137,8 @@ test("409 stale on invalid lines and unavailable times", async (t) => {
   }
 });
 
-test("409 when ASAP is unavailable (after last pickup)", async (t) => {
-  setup(t, { now: SAT_940PM });
+test("409 when ASAP is unavailable (15 min before close)", async (t) => {
+  setup(t, { now: SAT_945PM });
   const res = await post(good);
   assert.equal(res.status, 409);
   assert.match((await res.json()).error, /choose a pickup time/);
