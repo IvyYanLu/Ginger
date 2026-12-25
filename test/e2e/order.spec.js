@@ -48,6 +48,16 @@ test("header, categories and no horizontal scroll at 375px", async ({ page }) =>
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });
 
+// Fonts are stubbed here, so this also covers the wider fallback lettering.
+for (const width of [320, 360, 390, 430]) {
+  test(`header fits a ${width}px phone`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 760 });
+    await page.goto("/");
+    await expect(page.locator("#rMeta")).toContainText("1 Main St");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+}
+
 test("one-tap add becomes a stepper", async ({ page }) => {
   await page.goto("/");
   const eda = card(page, "Edamame");
@@ -279,9 +289,13 @@ test("category nav: click highlights and jumps, scrolling moves the highlight", 
     await expect(pill(name)).toHaveClass(/\bon\b/); // still on after the scroll settles
   }
 
+  // Wait for the wheel scroll to end: while it runs, it overrides scrollTo below.
+  await page.evaluate(() => { window.wheelDone = new Promise((r) => addEventListener("scrollend", r, { once: true })); });
   await page.mouse.wheel(0, 100000); // to the bottom by hand
   await expect(pill("Drinks")).toHaveClass(/\bon\b/);
+  await page.evaluate(() => window.wheelDone.then(() => {})); // an Event can't be returned
   await page.evaluate(() => scrollTo(0, 0));
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
   await expect(pill("Appetizers")).toHaveClass(/\bon\b/);
 });
 
