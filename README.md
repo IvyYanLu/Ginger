@@ -8,19 +8,23 @@ This is the pickup-ordering site for Ginger Japanese Restaurant in Bedford, MA. 
 
 The paid order then appears in Square Order Manager and prints in the kitchen.
 
-**Square is the only source of truth.** Items, prices, options, sold-out status, photos, taxes, address, phone and hours all come from the Square catalog and location. There is no menu file in this repo and no admin app. Staff change everything in the Square Dashboard, and the site shows the change within about a minute.
+**Square is the only source of truth.** Items, prices, options, sold-out status, photos, taxes, address, phone and hours all come from the Square catalog and location. There is no menu file in this repo. Staff change all of that in the Square Dashboard, and the site shows the change within about a minute. The one exception is the staff page at `/staff`, which sets the wait for new orders and pauses online ordering (see [Staff page](#staff-page)).
 
 ## Architecture
 
 ```
 public/index.html            Menu UI, item sheet, cart drawer, checkout (vanilla JS module, no build step)
+public/staff.html            Staff page (/staff), in Simplified Chinese
 public/validate.js           validateLine(): cart-line rules, shared by the page and the server
 public/img/                  Static images (hero photo)
 functions/api/menu.js        GET  /api/menu      -> normalized menu + pickup times
 functions/api/checkout.js    POST /api/checkout  -> { url } of a Square-hosted checkout page
+functions/api/staff.js       GET/POST /api/staff -> sign-in, wait time, pause and resume
+lib/controls.js              Reads and saves the staff settings (Cloudflare D1)
+lib/staff-auth.js            Staff passcode check and sign-in cookie
 lib/square.js                Square fetch helper, catalog -> menu normalization, modifier rules,
                              hours, 60 s per-isolate cache (re-exports validateLine)
-lib/pickup.js                Prep time, busy windows, last-pickup cutoffs, scheduled pickup slots
+lib/pickup.js                Prep time, staff wait, busy windows, closing cutoffs, scheduled pickup slots
 scripts/dump-catalog.mjs     Discovery: prints the catalog structure and warnings
 test/                        node:test unit + function tests, Playwright e2e (test/e2e)
 ```
@@ -58,24 +62,45 @@ Every request sends `Square-Version: 2026-11-18`, set as `SQUARE_VERSION` in `li
 | `CATEGORY_ORDER` | | Display order; `*` = all other categories A–Z. Currently the lunch sections first (lunch-only items are grouped under their lunch category), then appetizers, soups, sushi and kitchen entrées, with `Side Order,Desserts,Non Alcoholic` last; see `dev.vars.example` |
 | `PREP_TIME` | | ISO 8601 duration, default `PT20M` |
 | `BUSY_PREP_TIME` | | Longer prep in busy windows, in the restaurant's time zone. Currently `FRI-SAT 17:00-19:00 PT30M`. Separate several rules with `;` |
-| `PICKUP_CUTOFF` | | Minutes before each day's **final** close when the last pickup is offered. Currently `MON-THU:10,FRI-SAT:15,SUN:10`: last pickup 9:20pm Mon–Thu and Sun (close 9:30), 9:45pm Fri–Sat (close 10). Mid-day breaks have no cutoff (lunch ends 2:30) |
+| `PICKUP_CUTOFF` | | Minutes before each day's **final** close of the last **scheduled** pickup time. Currently `MON-THU:10,FRI-SAT:15,SUN:10`: last pickup 9:20pm Mon–Thu and Sun (close 9:30), 9:45pm Fri–Sat (close 10). Mid-day breaks have no cutoff (lunch ends 2:30) |
 | `LUNCH_HOURS` | | When lunch-only items can be picked up, in the restaurant's time zone. Currently `MON-SUN 11:00-14:30` (Sunday opens at 12, so 12–2:30). The end time is included |
 | `LUNCH_ONLY_CATEGORIES` | | Lunch categories. An item is lunch-only if it's in one of them **and in no other POS menu group** (a category with a parent). So Gyudon (only in "Lunch Don & Udon") is lunch-only, but Yaki Soba (also in "Udon, Soba & Ramen") sells all day. Currently `Lunch Boxes,Lunch Box Combo,Lunch Sushi Bar Specials,Lunch Don & Udon`. The discovery report lists the lunch-only items |
+| `STAFF_PASSCODE` | for `/staff` | **Secret.** The shared passcode for the staff page. Changing it signs out every device |
+| `STAFF_SESSION_KEY` | for `/staff` | **Secret.** Random text, at least 32 characters. Signs the sign-in cookie |
+| `DB` | for `/staff` | A **D1 database binding**, not a variable |
 | `SCHEDULE_DAYS` | | Today plus the next N−1 days. Default `3` |
 
 ### Pickup rules
 
 These are implemented in `lib/pickup.js`, and every rule has a test in `test/pickup.test.js`:
 
-- **ASAP** is offered only if now + prep time falls before the last pickup of the current open period.
+- **ASAP** is offered while open, until 15 minutes before the day's final close, even if the quoted time is past closing. Before a mid-day break it must be ready by the start of the break, going by the automatic prep time.
+- **Ordering for today stops** 15 minutes before the final close, for scheduled times too.
+- **The staff wait** replaces the prep time below for new orders. It changes the quoted time and the earliest scheduled time, never whether ordering is open.
 - **Scheduled slots** run every 15 minutes:
   - They start at the period's opening time (11:00, 12:00 on Sunday, 4:00).
   - They end at the last pickup time.
   - None is ever earlier than now + prep time.
-- **Prep time** comes from the time the order is placed, for ASAP orders. A scheduled order gets the prep time of its pickup time, sent as `prep_time_duration`.
+- **Prep time** for an ASAP order goes by when the order is placed, and is sent to Square as `prep_time_duration`.
+- **Scheduled tickets print at 10:30am** on the pickup day. Square prints at pickup time minus `prep_time_duration`, so the site sends the minutes from 10:30am to the pickup. An order placed after 10:30am for the same day should print right away. The staff wait doesn't change this.
 - **Lunch-only items** are shown in a collapsible **Lunch** group (with the lunch hours in its header); the rest of the menu follows, always shown. The Lunch group starts open during lunch hours and collapsed otherwise. With a lunch item in the cart, only pickup times inside `LUNCH_HOURS` are offered (ASAP only if it lands in lunch), and the server returns 409 for any other time.
 - **Re-checked at checkout:** the server rebuilds the slot list, and a time that's no longer offered returns 409.
 - **Choosing a time before ordering:** the pickup summary in the bag panel and the "Change pickup time" link in the status band open a pickup-time sheet, even with an empty bag. The cart's pickup controls move into that sheet while it's open, so the choice carries straight into checkout.
+
+### Staff page
+
+`/staff` does two things, both only for new orders:
+
+- **Wait time:** a slider from 0 to 90 minutes in steps of 5. 恢复正常 returns to the automatic wait.
+- **Pause and resume:** a pause stops every new online order, scheduled ones included. Customers can still browse and are asked to call.
+
+How it behaves:
+
+- Both settings end at the day's final close (set after closing: the next open day's).
+- If the wait grew since the customer loaded the page, checkout returns 409 and shows the new wait before they pay.
+- A customer already on Square's payment page can still pay after a pause.
+- If the database can't be read, ordering is off until it can. If no database is connected, the site works without these controls.
+- A device stays signed in. There is no lockout after wrong passcodes, so a short passcode can be guessed. The page shows no orders or customer data.
 
 ### Special instructions per item
 
@@ -129,8 +154,13 @@ npm run test:all
    - Add `SQUARE_ACCESS_TOKEN` as type **Secret**.
    - Add the other variables as plain text.
    - Set them for **Production**, and for **Preview** with sandbox values.
-4. **Settings → Runtime:** set the compatibility date to `2026-11-23`, the same one `npm run dev` uses.
-5. **Custom domain:** buy the domain through Cloudflare Registrar, in the owner's account, then add it under **Custom domains**. Set `SITE_URL` to that domain and redeploy.
+4. **Staff page** (optional; ordering works without it):
+   1. **Storage & Databases → D1 → Create**, and name it e.g. `ginger-controls`. It needs no tables; the site creates its own.
+   2. In the Pages project, **Settings → Bindings → Add → D1 database**: variable name `DB`, then pick that database.
+   3. In **Variables and Secrets**, add `STAFF_PASSCODE` and `STAFF_SESSION_KEY`, both as type **Secret**. `openssl rand -hex 32` makes a good session key.
+   4. Redeploy, then open `/staff` on the owners' devices and sign in once. For **Preview**, use a separate database.
+5. **Settings → Runtime:** set the compatibility date to `2026-11-23`, the same one `npm run dev` uses.
+6. **Custom domain:** buy the domain through Cloudflare Registrar, in the owner's account, then add it under **Custom domains**. Set `SITE_URL` to that domain and redeploy.
 
 Changing a variable takes effect on the next deploy.
 
@@ -202,8 +232,9 @@ API-created payment links are single-use, and they don't appear in the Dashboard
   - **prints automatically** on the kitchen printer.
 - [ ] The checkout page offers Cash App Pay and does **not** offer Afterpay or bank transfer (ACH), and shows no coupon or loyalty box. If Square rejects the link because the seller isn't eligible for Cash App Pay, the site shows "please call us" and logs the error; in that case remove `cash_app_pay` from `functions/api/checkout.js`.
 - [ ] Staff can mark an online order Ready, then Completed, in Order Manager.
-- [ ] A **scheduled** order (e.g. tomorrow 11:00am) appears as a scheduled pickup. **Note when it prints:** at payment, or near the pickup time.
-- [ ] Ordering after the last pickup offers only scheduled times.
+- [ ] A **scheduled** order (e.g. tomorrow 11:00am) appears as a scheduled pickup. It should print at **10:30am on the pickup day, with the pickup time on the ticket**. This needs Square's order ticket setting to be "print order tickets based on pickup and delivery time". Test a 6pm pickup (a 7½-hour prep time), and one placed after 10:30am for the same day, which should print right away.
+- [ ] Ordering within 15 minutes of closing offers only later days.
+- [ ] On `/staff`: moving the slider changes the wait on the site; pausing blocks checkout; resuming restores it.
 - [ ] On a phone (iOS Safari and Android Chrome): add items, use the options sheet, check out, and pay with Apple Pay / Google Pay.
 - [ ] One real production order, then refund it in the Square Dashboard.
 
