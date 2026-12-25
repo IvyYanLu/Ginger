@@ -344,6 +344,14 @@ legend small.req { color: var(--red); background: var(--blush); padding: 3px 8px
   .band .btn { grid-column: auto; width: auto; min-width: 192px; justify-self: end; }
   .sec, .meal { scroll-margin-top: 24px; }
 }
+/* Phones: logo, phone number and bag button must fit one row, even while the
+   logo shows in its wider fallback font. */
+@media (max-width: 429px) {
+  .top .in { gap: 10px; }
+  .bagbtn { padding: 0 12px; gap: 0; }
+  .bagbtn .your { display: none; }
+  .bagbtn .bagw { text-transform: capitalize; }
+}
 @media (max-width: 359px) { .tel { display: none; } .bagbtn { margin-left: auto; } }
 @media (prefers-reduced-motion: reduce) { .sheet, .scrim, .totop { transition: none !important; } }
 </style>
@@ -357,7 +365,7 @@ legend small.req { color: var(--red); background: var(--blush); padding: 3px 8px
       <a href="#visit">Hours &amp; location</a>
     </div>
     <a class="tel" id="topTel" href="tel:+17812719988">(781) 271-9988</a>
-    <button class="btn dark bagbtn" id="bagBtn" aria-haspopup="dialog">Your bag&nbsp;·&nbsp;<span id="bagN">0</span></button>
+    <button class="btn dark bagbtn" id="bagBtn" aria-haspopup="dialog"><span><span class="your">Your </span><span class="bagw">bag</span>&nbsp;·&nbsp;</span><span id="bagN">0</span></button>
   </div>
 </header>
 
