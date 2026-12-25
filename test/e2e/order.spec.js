@@ -395,3 +395,17 @@ test("the wait grew: checkout stops, shows the new wait, and a second tap sends 
   await page.waitForURL("**/square-mock.html");
   expect(sent).toEqual([20, 60]);
 });
+
+test("site photos show on the card, and all of them in the item sheet", async ({ page }) => {
+  const json = menuJson();
+  const cal = json.categories.flatMap((c) => c.items).find((i) => i.name === "California Roll");
+  cal.images = ["/img/menu/sashimi-don-salmon.jpg", "/img/menu/sashimi-don-tuna.jpg"];
+  cal.image = cal.images[0];
+  await page.route("**/api/menu", (r) => r.fulfill({ json }));
+  await page.goto("/");
+  await expect(card(page, "California Roll").locator("img.photo")).toHaveAttribute("src", cal.images[0]);
+  await card(page, "California Roll").getByRole("button", { name: "Choose options for California Roll" }).click();
+  const pics = page.locator("#itemSheet .pics img");
+  await expect(pics).toHaveCount(2);
+  for (const i of [0, 1]) await expect.poll(() => pics.nth(i).evaluate((el) => el.naturalWidth)).toBe(800);
+});
