@@ -64,6 +64,7 @@ test("pause and resume", async ({ page }) => {
   await page.getByRole("button", { name: "暂停接单" }).click();
   await expect(page.locator("#status")).toHaveText("已暂停接单");
   await expect(page.locator("#pauseSub")).toContainText("自动恢复接单");
+  await expect(page.locator("#pauseNote")).toHaveText("已下的订单仍需制作。如需取消，请打电话通知顾客，并在 Square 退款。");
   await page.getByRole("button", { name: "恢复接单" }).click();
   await expect(page.locator("#status")).toHaveText("正在接单");
 });
