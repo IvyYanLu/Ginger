@@ -584,8 +584,14 @@ function setTel(a, phone, prefix = "") {
   a.href = "tel:" + tel;
   a.textContent = prefix + fmtPhone(phone);
 }
+// Staff paused ordering ("paused"), or the site can't tell whether they did ("error").
+const OFF = {
+  paused: { title: "Orders paused", text: "Online ordering is paused, please call us" },
+  error: { title: "Ordering unavailable", text: "Online ordering is unavailable right now, please call us" },
+};
 // "Closed now · schedule a pickup from …" and friends, shared by the band and the footer.
 function statusText(p) {
+  if (OFF[p.off]) return { open: false, title: OFF[p.off].title, sub: OFF[p.off].text, cta: "" };
   if (p.asap.available) return { open: true, title: "Open now", sub: `Pickup in about ${p.asap.minutes} min`, cta: "Start your order" };
   if (p.slots.length) return { open: false, title: "Closed now", sub: `Schedule a pickup from ${p.slots[0].label.toLowerCase()}`, cta: "Schedule pickup" };
   return { open: false, title: "Closed", sub: "Online ordering is closed right now", cta: "" };
@@ -933,9 +939,10 @@ function pickupAvail() {
 }
 function renderPickup() {
   const { p, lunch, asapOk, slots, none } = pickupAvail();
+  const closed = OFF[p.off]?.text ?? "Online ordering is closed right now";
   if (!asapOk && pickupMode === "asap") pickupMode = "later";
   $("#tAsap").disabled = !asapOk;
-  $("#tAsap").textContent = asapOk ? `ASAP (~${p.asap.minutes} min)` : p.asap.available ? "ASAP (not lunch)" : "ASAP (closed)";
+  $("#tAsap").textContent = asapOk ? `ASAP (~${p.asap.minutes} min)` : p.asap.available ? "ASAP (not lunch)" : p.off ? "ASAP (unavailable)" : "ASAP (closed)";
   $("#tLater").disabled = !slots.length;
   $("#tAsap").setAttribute("aria-pressed", pickupMode === "asap");
   $("#tLater").setAttribute("aria-pressed", pickupMode === "later");
@@ -954,14 +961,14 @@ function renderPickup() {
   const pill = $("#bagPickup");
   pill.hidden = false;
   pill.disabled = none;
-  pill.querySelector("span").textContent = none ? "Online ordering is closed right now" : `Pickup · ${when}`;
+  pill.querySelector("span").textContent = none ? closed : `Pickup · ${when}`;
   pill.querySelector("u").hidden = none;
-  pill.setAttribute("aria-label", none ? "Online ordering is closed right now" : `Pickup ${when}. Change pickup time`);
+  pill.setAttribute("aria-label", none ? closed : `Pickup ${when}. Change pickup time`);
   $("#bandTime").hidden = none;
   if (pickupTouched && !none) $("#rStatus span").textContent = pickupMode === "asap" ? `Pickup in about ${p.asap.minutes} min` : `Pickup ${when}`;
   if (!none && pickupMsg) { showMsg(""); pickupMsg = false; } // clear our own message only
   if (none) pickupMsg = true;
-  if (none) showMsg(lunch
+  if (none) showMsg(p.off ? `${closed}${data.restaurant.phone ? " at " + fmtPhone(data.restaurant.phone) : ""}.` : lunch
     ? `No lunch pickup times are open in the next few days. Remove the lunch items, or call us${data.restaurant.phone ? " at " + fmtPhone(data.restaurant.phone) : ""}.`
     : `Online ordering is closed right now.${data.restaurant.phone ? " Please call us at " + fmtPhone(data.restaurant.phone) + "." : ""}`);
 }
@@ -999,6 +1006,7 @@ $("#checkout").onclick = async () => {
         items: [...cart.values()].map((l) => ({ id: l.id, modifiers: l.modifiers, qty: l.qty, ...(l.note && { note: l.note }) })),
         name, note: $("#pnote").value.trim(),
         pickupAt: pickupMode === "later" ? $("#slot").value : null,
+        asapMinutes: pickupMode === "asap" ? data.pickup.asap.minutes : null, // the wait shown
       }),
     });
     const body = await res.json().catch(() => ({}));

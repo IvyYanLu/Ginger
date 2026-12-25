@@ -103,7 +103,7 @@ test("bottom sheet with a required list, max lock, live price; cart total; check
       { id: "V_EDA", modifiers: [], qty: 1 },
       { id: "V_CAL_8", modifiers: ["M_BROWN", "M_EEL", "M_SPICY"], qty: 2 },
     ],
-    name: "Alex", note: "No sesame", pickupAt: null,
+    name: "Alex", note: "No sesame", pickupAt: null, asapMinutes: 20,
   });
 });
 
@@ -358,4 +358,40 @@ test("back to top: appears after scrolling, sits above the order bar, returns to
   await top.click();
   await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
   await expect(top).toBeHidden();
+});
+
+test("paused: the menu shows, ordering is off with the phone number", async ({ page }) => {
+  const m = menuJson();
+  m.pickup = { off: "paused", asap: { available: false, minutes: 20 }, slots: [] };
+  await page.route("**/api/menu", (r) => r.fulfill({ json: m }));
+  await page.goto("/");
+  await expect(page.locator("#rStatus")).toContainText("Online ordering is paused, please call us");
+  await card(page, "Edamame").getByRole("button", { name: "Add Edamame" }).click();
+  await page.locator("#viewCart").click();
+  await expect(page.locator("#msg")).toContainText("Online ordering is paused, please call us at (781) 555-0100.");
+  await expect(page.getByRole("button", { name: "Checkout with Square" })).toBeDisabled();
+});
+
+test("the wait grew: checkout stops, shows the new wait, and a second tap sends it", async ({ page }) => {
+  const m = menuJson();
+  await page.route("**/api/menu", (r) => r.fulfill({ json: m }));
+  await page.goto("/");
+  await card(page, "Edamame").getByRole("button", { name: "Add Edamame" }).click();
+  await page.locator("#viewCart").click();
+  await page.getByLabel("Name for pickup").fill("Alex");
+  const sent = [];
+  await page.route("**/api/checkout", (r) => {
+    sent.push(r.request().postDataJSON().asapMinutes);
+    m.pickup.asap.minutes = 60;
+    return sent.length === 1 ? r.fulfill({ status: 409, json: { error: "The wait is now about 60 minutes.", stale: true } })
+      : r.fulfill({ json: { url: "/square-mock.html" } });
+  });
+  await page.route("**/square-mock.html", (r) => r.fulfill({ contentType: "text/html", body: "Square" }));
+  const btn = page.getByRole("button", { name: "Checkout with Square" });
+  await btn.click();
+  await expect(page.locator("#msg")).toContainText("The wait is now about 60 minutes.");
+  await expect(page.locator("#tAsap")).toHaveText("ASAP (~60 min)");
+  await btn.click();
+  await page.waitForURL("**/square-mock.html");
+  expect(sent).toEqual([20, 60]);
 });

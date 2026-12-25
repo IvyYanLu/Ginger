@@ -1,5 +1,6 @@
 import { getMenu, sq, validateLine } from "../../lib/square.js";
-import { pickupOptions, pickupSettings, prepAt, toDuration } from "../../lib/pickup.js";
+import { pickupOptions, scheduledPrep, toDuration, DEFAULT_TZ } from "../../lib/pickup.js";
+import { currentSettings } from "../../lib/controls.js";
 
 const MAX_LINES = 50;
 const MAX_LINE_NOTE = 200; // per-item special instructions; Square allows up to 2000
@@ -8,7 +9,7 @@ const json = (body, status = 200) => Response.json(body, { status });
 // Shape checks only (400). Menu-dependent checks happen later (409).
 export function parseCheckout(body) {
   if (!body || typeof body !== "object") return { error: "Invalid request." };
-  const { items, name, note = "", pickupAt = null } = body;
+  const { items, name, note = "", pickupAt = null, asapMinutes = null } = body;
   if (!Array.isArray(items) || !items.length) return { error: "Your order is empty." };
   if (items.length > MAX_LINES) return { error: `Orders are limited to ${MAX_LINES} lines. Please call us for large orders.` };
   for (const l of items) {
@@ -21,11 +22,13 @@ export function parseCheckout(body) {
   if (name.trim().length > 60) return { error: "Name must be 60 characters or fewer." };
   if (typeof note !== "string" || note.trim().length > 500) return { error: "Notes must be 500 characters or fewer." };
   if (pickupAt !== null && typeof pickupAt !== "string") return { error: "Invalid pickup time." };
+  if (asapMinutes !== null && typeof asapMinutes !== "number") return { error: "Invalid request." };
   return {
     lines: items.map((l) => ({ id: l.id, modifiers: l.modifiers ?? [], qty: l.qty, note: (l.note ?? "").trim() })),
     name: name.trim(),
     note: note.trim(),
     pickupAt,
+    asapMinutes, // the ASAP wait the customer was shown
   };
 }
 
@@ -91,9 +94,15 @@ export async function onRequestPost({ request, env }) {
   }
 
   const now = Date.now();
-  const settings = pickupSettings(env);
+  const settings = await currentSettings(env, now);
   const opts = pickupOptions(location, settings, now);
-  const tz = location?.timezone || "America/New_York";
+  const tz = location?.timezone || DEFAULT_TZ;
+  if (opts.off) {
+    const call = `Please call us${restaurant?.phone ? ` at ${restaurant.phone}` : ""} to order.`;
+    return opts.off === "paused"
+      ? json({ error: `Online ordering is paused right now. ${call}`, stale: true }, 409)
+      : json({ error: `Online ordering is unavailable right now. ${call}` }, 503);
+  }
   // Lunch-only items need a pickup time inside the lunch window.
   const lunchItems = [...new Set(parsed.lines.map((l) => menu[l.id]).filter((it) => it.lunchOnly).map((it) => it.name))];
   const lunchError = () => json({
@@ -107,12 +116,16 @@ export async function onRequestPost({ request, env }) {
       return json({ error: "That pickup time is no longer available. Please choose another.", stale: true }, 409);
     }
     if (lunchItems.length && !slot.lunch) return lunchError();
-    pickup = { at: parsed.pickupAt, prepMinutes: prepAt(Date.parse(parsed.pickupAt), tz, settings.base, settings.busy) };
+    pickup = { at: parsed.pickupAt, prepMinutes: scheduledPrep(Date.parse(parsed.pickupAt), tz, settings) };
   } else {
     if (!opts.asap.available) {
       return json({ error: "We can't take ASAP orders right now. Please choose a pickup time.", stale: true }, 409);
     }
     if (lunchItems.length && !opts.asap.lunch) return lunchError();
+    // Never let someone pay expecting a shorter wait than they'll get.
+    if (parsed.asapMinutes !== null && opts.asap.minutes > parsed.asapMinutes) {
+      return json({ error: `The wait is now about ${opts.asap.minutes} minutes. Tap checkout again to continue, or choose another pickup time.`, stale: true }, 409);
+    }
     pickup = { at: null, prepMinutes: opts.asap.minutes };
   }
 

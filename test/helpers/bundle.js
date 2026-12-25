@@ -14,6 +14,7 @@ await build({
     contents: [
       'export { onRequestGet as menuGet } from "./functions/api/menu.js";',
       'export { onRequestPost as checkoutPost } from "./functions/api/checkout.js";',
+      'export { onRequestGet as staffGet, onRequestPost as staffPost } from "./functions/api/staff.js";',
       'export { resetMenuCache } from "./lib/square.js";',
     ].join("\n"),
     resolveDir: root,
@@ -26,4 +27,4 @@ await build({
   outfile: out,
   logLevel: "silent",
 });
-export const { menuGet, checkoutPost, resetMenuCache } = await import(pathToFileURL(out).href);
+export const { menuGet, checkoutPost, staffGet, staffPost, resetMenuCache } = await import(pathToFileURL(out).href);

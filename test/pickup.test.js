@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { parseDuration, parseCutoff, parseBusy, parseWindows, inWindows, windowsLabel, pickupOptions, pickupSettings, prepAt, localToUtc, wallClock } from "../lib/pickup.js";
+import { parseDuration, parseCutoff, parseBusy, parseWindows, inWindows, windowsLabel, pickupOptions, pickupSettings, prepAt, prepFor, scheduledPrep, closingAfter, localToUtc, wallClock } from "../lib/pickup.js";
 import { location, env } from "./fixtures/catalog.js";
 
 const settings = pickupSettings({ ...env, BUSY_PREP_TIME: "FRI-SAT 17:00-19:00 PT30M", PICKUP_CUTOFF: "MON-THU:10,FRI-SAT:15,SUN:10", SCHEDULE_DAYS: "3" });
@@ -80,16 +80,18 @@ describe("pickupOptions (Fri 2026-11-27, America/New_York)", () => {
     assert.equal(o.asap.available, false);
     assert.deepEqual(labels(o).slice(0, 3), ["Today 11am", "Today 11:15am", "Today 11:30am"]);
   });
-  test("Saturday 9:40pm: past last pickup, next is Sunday 12pm", () => {
-    const o = opts("2026-11-29T02:40:00Z");
+  test("Saturday 9:45pm: 15 min before close, next is Sunday 12pm", () => {
+    const o = opts("2026-11-29T02:45:00Z");
     assert.equal(o.asap.available, false);
     assert.equal(labels(o)[0], "Tomorrow 12pm");
   });
-  test("ASAP needs now + prep within the window", () => {
-    assert.equal(opts("2026-11-27T02:00:00Z").asap.available, true);  // Thu 9:00pm + 20 = 9:20
-    assert.equal(opts("2026-11-27T02:01:00Z").asap.available, false); // Thu 9:01pm
-    assert.equal(opts("2026-11-28T02:25:00Z").asap.available, true);  // Fri 9:25pm + 20 = 9:45
-    assert.equal(opts("2026-11-28T02:26:00Z").asap.available, false); // Fri 9:26pm
+  test("ASAP stops 15 min before the final close, and by the start of the mid-day break", () => {
+    assert.equal(opts("2026-11-27T02:14:00Z").asap.available, true);  // Thu 9:14pm, closes 9:30
+    assert.equal(opts("2026-11-27T02:15:00Z").asap.available, false);
+    assert.equal(opts("2026-11-28T02:44:00Z").asap.available, true);  // Fri 9:44pm, closes 10
+    assert.equal(opts("2026-11-28T02:45:00Z").asap.available, false);
+    assert.equal(opts("2026-11-27T19:10:00Z").asap.available, true);  // Fri 2:10pm + 20 = 2:30
+    assert.equal(opts("2026-11-27T19:11:00Z").asap.available, false);
   });
   test("summer time (EDT)", () => {
     const o = pickupOptions(location, settings, at("2026-07-10T21:30:00Z")); // Fri 5:30pm EDT
@@ -131,5 +133,72 @@ describe("lunch windows", () => {
   });
   test("ASAP at 2:10pm lands at 2:30pm: still lunch", () => {
     assert.deepEqual(pickupOptions(location, lunchSettings, at("2026-11-27T19:10:00Z")).asap, { available: true, minutes: 20, lunch: true });
+  });
+});
+
+describe("staff controls", () => {
+  const FRI_530 = at("2026-11-27T22:30:00Z");
+  const FRI_CLOSE = at("2026-11-28T03:00:00Z"); // 10pm
+  test("closingAfter: today's final close, else the next open day's", () => {
+    assert.equal(closingAfter(location, at("2026-11-27T14:00:00Z")), FRI_CLOSE); // before opening
+    assert.equal(closingAfter(location, at("2026-11-27T20:00:00Z")), FRI_CLOSE); // mid-day break
+    assert.equal(closingAfter(location, FRI_CLOSE), at("2026-11-29T03:00:00Z")); // closed: Sat 10pm
+    assert.equal(closingAfter({ timezone: "America/New_York" }, FRI_530), FRI_530 + 12 * 3600_000); // hours unknown
+  });
+  test("closingAfter: a period past midnight, and across the DST change", () => {
+    const late = { timezone: "America/New_York", business_hours: { periods: [{ day_of_week: "SAT", start_local_time: "17:00", end_local_time: "01:00" }] } };
+    assert.equal(closingAfter(late, at("2026-11-29T05:30:00Z")), at("2026-11-29T06:00:00Z")); // Sun 12:30am -> 1am
+    assert.equal(closingAfter(location, at("2026-03-08T06:00:00Z")), at("2026-03-09T01:30:00Z")); // Sun 9:30pm EDT
+  });
+  test("a wait replaces the busy prep, moves the first slot, and leaves later days alone", () => {
+    const s = { ...settings, wait: { minutes: 60, until: FRI_CLOSE } };
+    const o = pickupOptions(location, s, FRI_530);
+    assert.deepEqual(o.asap, { available: true, minutes: 60 });
+    assert.equal(o.slots[0].label, "Today 6:30pm");
+    assert.ok(labels(o).includes("Tomorrow 11am"));
+    assert.equal(prepFor(at("2026-11-28T00:30:00Z"), "America/New_York", s), 60);
+    assert.equal(prepFor(at("2026-11-28T16:00:00Z"), "America/New_York", s), 20);
+  });
+  test("a wait past closing still sells ASAP; ordering stops 15 min before close", () => {
+    for (const minutes of [0, 20, 90]) {
+      const s = { ...settings, wait: { minutes, until: FRI_CLOSE } };
+      assert.deepEqual(pickupOptions(location, s, at("2026-11-28T02:44:00Z")).asap, { available: true, minutes }); // 9:44pm
+      const o = pickupOptions(location, s, at("2026-11-28T02:45:00Z"));
+      assert.equal(o.asap.available, false);
+      assert.equal(o.slots[0].label, "Tomorrow 11am");
+    }
+  });
+  test("ordering stops 15 min before close on a weekday too, even with a later last pickup", () => {
+    const s = { ...settings, wait: { minutes: 0, until: at("2026-11-27T02:30:00Z") } };
+    assert.equal(pickupOptions(location, s, at("2026-11-27T02:14:00Z")).asap.available, true); // Thu 9:14pm
+    const o = pickupOptions(location, s, at("2026-11-27T02:15:00Z"));
+    assert.equal(o.asap.available, false);
+    assert.equal(o.slots[0].label, "Tomorrow 11am"); // not today's 9:20pm
+  });
+  test("a wait doesn't change lunch: the mid-day break and lunch-only items follow the automatic wait", () => {
+    const s = { ...settings, lunch: parseWindows("MON-SUN 11:00-14:30"), wait: { minutes: 90, until: FRI_CLOSE } };
+    assert.deepEqual(pickupOptions(location, s, at("2026-11-27T19:05:00Z")).asap, { available: true, minutes: 90, lunch: true }); // 2:05pm
+    assert.equal(pickupOptions(location, { ...s, wait: { minutes: 0, until: FRI_CLOSE } }, at("2026-11-27T19:15:00Z")).asap.available, false); // 2:15pm
+  });
+  test("off removes ASAP and every slot", () => {
+    const o = pickupOptions(location, { ...settings, off: "paused" }, FRI_530);
+    assert.equal(o.asap.available, false);
+    assert.deepEqual(o.slots, []);
+    assert.equal(o.off, "paused");
+  });
+});
+
+describe("scheduledPrep: tickets print at 10:30am on the pickup day", () => {
+  const p = (iso, s = settings) => scheduledPrep(at(iso), "America/New_York", s);
+  test("minutes from 10:30am local, summer and winter", () => {
+    assert.equal(p("2026-11-28T16:00:00Z"), 30);  // Sat 11am EST
+    assert.equal(p("2026-11-27T23:00:00Z"), 450); // Fri 6pm EST, busy window ignored
+    assert.equal(p("2026-07-10T22:00:00Z"), 450); // Fri 6pm EDT
+  });
+  test("the staff wait doesn't move it", () =>
+    assert.equal(p("2026-11-28T16:00:00Z", { ...settings, wait: { minutes: 90, until: at("2026-11-29T03:00:00Z") } }), 30));
+  test("a pickup at or before 10:30am keeps the normal prep", () => {
+    assert.equal(p("2026-11-28T05:30:00Z"), 20); // 12:30am
+    assert.equal(p("2026-11-28T15:30:00Z"), 20); // 10:30am
   });
 });
