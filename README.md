@@ -8,7 +8,7 @@ This is the pickup-ordering site for Ginger Japanese Restaurant in Bedford, MA. 
 
 The paid order then appears in Square Order Manager and prints in the kitchen.
 
-**Square is the only source of truth.** Items, prices, options, sold-out status, photos, taxes, address, phone and hours all come from the Square catalog and location. There is no menu file in this repo. Staff change all of that in the Square Dashboard, and the site shows the change within about a minute. The one exception is the staff page at `/staff`, which sets the wait for new orders and pauses online ordering (see [Staff page](#staff-page)).
+**Square is the only source of truth.** Items, prices, options, sold-out status, taxes, address, phone and hours all come from the Square catalog and location. There is no menu file in this repo. Staff change all of that in the Square Dashboard, and the site shows the change within about a minute. Dish photos are the exception: they're in this repo (see [Dish photos](#dish-photos)). The staff page is another: `/staff` sets the wait for new orders and pauses online ordering (see [Staff page](#staff-page)).
 
 ## Architecture
 
@@ -16,7 +16,7 @@ The paid order then appears in Square Order Manager and prints in the kitchen.
 public/index.html            Menu UI, item sheet, cart drawer, checkout (vanilla JS module, no build step)
 public/staff.html            Staff page (/staff), in Simplified Chinese
 public/validate.js           validateLine(): cart-line rules, shared by the page and the server
-public/img/                  Static images (hero photo)
+public/img/                  Static images (hero photo; dish photos in menu/)
 functions/api/menu.js        GET  /api/menu      -> normalized menu + pickup times
 functions/api/checkout.js    POST /api/checkout  -> { url } of a Square-hosted checkout page
 functions/api/staff.js       GET/POST /api/staff -> sign-in, wait time, pause and resume
@@ -24,6 +24,7 @@ lib/controls.js              Reads and saves the staff settings (Cloudflare D1)
 lib/staff-auth.js            Staff passcode check and sign-in cookie
 lib/square.js                Square fetch helper, catalog -> menu normalization, modifier rules,
                              hours, 60 s per-isolate cache (re-exports validateLine)
+lib/photos.js                Which dish photo goes with which menu item
 lib/pickup.js                Prep time, staff wait, busy windows, closing cutoffs, scheduled pickup slots
 scripts/dump-catalog.mjs     Discovery: prints the catalog structure and warnings
 test/                        node:test unit + function tests, Playwright e2e (test/e2e)
@@ -101,6 +102,14 @@ How it behaves:
 - A customer already on Square's payment page can still pay after a pause.
 - If the database can't be read, ordering is off until it can. If no database is connected, the site works without these controls.
 - A device stays signed in. There is no lockout after wrong passcodes, so a short passcode can be guessed. The page shows no orders or customer data.
+
+### Dish photos
+
+Photos are files in `public/img/menu/`, matched to dishes **by their Square name** in `lib/photos.js`. To add one, put a square JPEG (about 800 × 800) in the folder, add a line to `lib/photos.js`, and deploy.
+
+- The first photo listed shows on the menu card. The item sheet shows all of them.
+- A photo set on the item in Square is used instead of these.
+- After renaming a dish in Square, change its name in `lib/photos.js` too, or its photo disappears.
 
 ### Special instructions per item
 
